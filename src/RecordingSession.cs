@@ -1,0 +1,326 @@
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace SnipLite.ScreenRecorder;
+
+internal sealed class RecordingSession : IDisposable
+{
+    private readonly RecorderOptions _options;
+    private readonly int _fps;
+    private readonly Size _outputSize;
+    private readonly object _frameLock = new();
+    private readonly Rectangle _region;
+    private readonly string _folder;
+    private readonly string _format;
+    private readonly InputEffects _effects;
+    private sealed record AudioRequest(RecordingFeatures Features, string? Microphone, string? SystemSound);
+    private AudioRequest _audioRequested;
+    private int _audioActive;
+    private uint _microphonePeak;
+    private uint _systemPeak;
+    private readonly CancellationToken _hostToken;
+    private readonly CancellationTokenSource _stop = new();
+    private readonly TaskCompletionSource _firstFrame = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile bool _paused;
+    private byte[]? _latest;
+    private int _writtenFrames;
+
+    public TimeSpan Duration => TimeSpan.FromSeconds(Volatile.Read(ref _writtenFrames) / (double)_fps);
+    public RecordingFeatures ActiveAudio => (RecordingFeatures)Volatile.Read(ref _audioActive);
+
+    public uint MicrophonePeak => Volatile.Read(ref _microphonePeak);
+    public uint SystemPeak => Volatile.Read(ref _systemPeak);
+
+    public void SetAudio(RecordingFeatures features, RecorderOptions options) =>
+        Volatile.Write(ref _audioRequested, GetAudioRequest(features, options));
+
+    private AudioRequest GetAudioRequest(RecordingFeatures features, RecorderOptions options) =>
+        new(_format == "MP4" ? features & RecordingFeatures.Audio : RecordingFeatures.None,
+            options.MicrophoneDevice, options.SystemAudioDevice);
+
+    public Task FirstFrame => _firstFrame.Task;
+    public Task<string?> Completion { get; }
+
+    public RecordingSession(Rectangle region, string folder, CancellationToken token, string format, InputEffects effects, RecordingFeatures features, RecorderOptions options, Task previewStopped)
+    {
+        _region = region;
+        _folder = folder;
+        _hostToken = token;
+        _format = format;
+        _options = options;
+        var animation = format != "MP4";
+        _fps = animation ? options.AnimationFps : options.VideoFps;
+        _outputSize = options.OutputSize(region.Size, animation);
+        _effects = effects;
+        _audioRequested = GetAudioRequest(features, options);
+        Completion = Task.Factory.StartNew(() =>
+        {
+            previewStopped.GetAwaiter().GetResult();
+            return Record();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    public void SetPaused(bool paused) => _paused = paused;
+    public void Stop() => _stop.Cancel();
+
+    public Bitmap? CopyLatest()
+    {
+        byte[] pixels;
+        lock (_frameLock)
+        {
+            if (_latest is null) return null;
+            pixels = (byte[])_latest.Clone();
+        }
+
+        var bitmap = new Bitmap(_region.Width, _region.Height, PixelFormat.Format32bppRgb);
+        try
+        {
+            var data = bitmap.LockBits(new Rectangle(Point.Empty, _region.Size), ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            try
+            {
+                var rowBytes = _region.Width * 4;
+                for (var row = 0; row < _region.Height; row++)
+                    Marshal.Copy(pixels, row * rowBytes, data.Scan0 + row * data.Stride, rowBytes);
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    private string? Record()
+    {
+        _hostToken.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(_folder);
+        var name = $"SnipLite-{DateTime.Now:yyyy-MM-dd-HHmmss-fff}-{Guid.NewGuid():N}";
+        var video = Path.Combine(_folder, name + ".partial.mp4");
+        string? animation = null;
+        var separate = _format == "MP4" && _options.SeparateAudio;
+        var microphone = separate ? Path.Combine(_folder, name + ".mic.partial.wav") : null;
+        var systemAudio = separate ? Path.Combine(_folder, name + ".system.partial.wav") : null;
+        var committedAudio = new List<string>(2);
+        try
+        {
+            WriteVideo(video, microphone, systemAudio);
+            _hostToken.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref _writtenFrames) == 0) return null;
+            var extension = _format.ToLowerInvariant();
+            if (_format != "MP4")
+            {
+                animation = Path.Combine(_folder, name + ".partial." + extension);
+                ExportAnimation(video, animation);
+            }
+            _hostToken.ThrowIfCancellationRequested();
+            var destination = Path.Combine(_folder, name + "." + extension);
+            CommitTrack(microphone, ".mic.wav");
+            CommitTrack(systemAudio, ".system.wav");
+            File.Move(animation ?? video, destination);
+            return destination;
+        }
+        catch
+        {
+            foreach (var track in committedAudio) File.Delete(track);
+            throw;
+        }
+        finally
+        {
+            File.Delete(video);
+            if (animation is not null) File.Delete(animation);
+            if (microphone is not null) File.Delete(microphone);
+            if (systemAudio is not null) File.Delete(systemAudio);
+        }
+
+        void CommitTrack(string? temporary, string suffix)
+        {
+            if (temporary is null) return;
+            var path = Path.Combine(_folder, name + suffix);
+            File.Move(temporary, path);
+            committedAudio.Add(path);
+        }
+    }
+
+    private void ExportAnimation(string source, string destination)
+    {
+        switch (_format)
+        {
+            case "GIF":
+                using (var gif = new GifRecordingWriter(destination, _fps, _options.LoopAnimation))
+                {
+                    ReadVideo(source, pixels => WithFrame(pixels, _outputSize, gif.Write));
+                    gif.Finish();
+                }
+                break;
+            case "APNG":
+                using (var apng = new ApngRecordingWriter(destination, _fps, _options.LoopAnimation))
+                {
+                    ReadVideo(source, pixels => WithFrame(pixels, _outputSize, apng.Write));
+                    apng.Finish();
+                }
+                break;
+            case "WebP":
+                Check(RecorderNative.sr_open_webp(_outputSize.Width, _outputSize.Height, _options.LoopAnimation, _options.Quality, out var writer), "Open WebP encoder");
+                try
+                {
+                    long frame = 0;
+                    ReadVideo(source, pixels =>
+                    {
+                        var duration = (int)((frame + 1) * 1000 / _fps - frame * 1000 / _fps);
+                        Check(RecorderNative.sr_write_webp(writer, pixels, duration), "Encode WebP frame");
+                        frame++;
+                    });
+                    Check(RecorderNative.sr_finish_webp(writer, destination), "Finish WebP");
+                }
+                finally { RecorderNative.sr_close_webp(writer); }
+                break;
+        }
+    }
+
+    private void ReadVideo(string source, Action<byte[]> write)
+    {
+        Check(RecorderNative.sr_open_reader(source, out var reader), "Open recorded frames");
+        try
+        {
+            var pixels = new byte[checked(_outputSize.Width * _outputSize.Height * 4)];
+            while (true)
+            {
+                _hostToken.ThrowIfCancellationRequested();
+                var result = RecorderNative.sr_read_frame(reader, (uint)_outputSize.Width, (uint)_outputSize.Height, pixels);
+                Check(result, "Decode recorded frame");
+                if (result != 0) break;
+                write(pixels);
+            }
+        }
+        finally { RecorderNative.sr_close_reader(reader); }
+    }
+    private void WriteVideo(string path, string? microphone, string? systemAudio)
+    {
+        Check(RecorderNative.sr_open_capture(_region.X, _region.Y, _region.Width, _region.Height, _options.CaptureApi, out var capture),
+            $"Open {_options.CaptureApi} screen capture");
+        try
+        {
+            var mp4 = _format == "MP4";
+            var encoder = mp4 ? _options.Encoder : VideoEncoder.H264;
+            Check(RecorderNative.sr_open_video(path, (uint)_region.Width, (uint)_region.Height,
+                (uint)_outputSize.Width, (uint)_outputSize.Height, (uint)_fps, encoder, _options.Quality, _options.Preset,
+                mp4, microphone, systemAudio, out var writer), $"Open {encoder} encoder");
+            try
+            {
+                CaptureFrames(capture, writer, pixels => Check(RecorderNative.sr_write_frame(writer, pixels), "Encode screen frame"));
+                _hostToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _writtenFrames) > 0)
+                    Check(RecorderNative.sr_finish_video(writer), "Finish MP4");
+            }
+            finally { RecorderNative.sr_close_video(writer); }
+        }
+        finally { RecorderNative.sr_close_capture(capture); }
+    }
+
+    private static void WithFrame(byte[] pixels, Size size, Action<Bitmap> action)
+    {
+        var pinned = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            using var frame = new Bitmap(size.Width, size.Height, size.Width * 4,
+                PixelFormat.Format32bppRgb, pinned.AddrOfPinnedObject());
+            action(frame);
+        }
+        finally { pinned.Free(); }
+    }
+
+    private void CaptureFrames(nint capture, nint writer, Action<byte[]> write)
+    {
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(_hostToken, _stop.Token);
+        var wait = wake.Token.WaitHandle;
+        var pixels = new byte[checked(_region.Width * _region.Height * 4)];
+        var spare = new byte[pixels.Length];
+        var raw = new byte[pixels.Length];
+        var haveRaw = false;
+        var effectsWereVisible = false;
+        var timer = Stopwatch.StartNew();
+        var nextTick = TimeSpan.Zero;
+        var frameInterval = TimeSpan.FromSeconds(1d / _fps);
+        string? microphone = null;
+        string? systemSound = null;
+        while (!wake.IsCancellationRequested)
+        {
+            var paused = _paused;
+            var requested = Volatile.Read(ref _audioRequested);
+            if (microphone != requested.Microphone || systemSound != requested.SystemSound)
+            {
+                microphone = requested.Microphone;
+                systemSound = requested.SystemSound;
+                Check(RecorderNative.sr_set_audio_devices(writer, microphone, systemSound), "Select audio devices");
+            }
+            var active = RecorderNative.sr_update_audio(writer, (uint)requested.Features, paused,
+                out var microphonePeak, out var systemPeak);
+            Volatile.Write(ref _microphonePeak, microphonePeak);
+            Volatile.Write(ref _systemPeak, systemPeak);
+            Volatile.Write(ref _audioActive, (int)active);
+            if (paused)
+            {
+                nextTick = timer.Elapsed;
+                wait.WaitOne(20);
+                continue;
+            }
+
+            var now = timer.Elapsed;
+            if (now < nextTick)
+            {
+                wait.WaitOne(TimeSpan.FromMilliseconds(Math.Min(15, (nextTick - now).TotalMilliseconds)));
+                continue;
+            }
+
+            var result = RecorderNative.sr_copy_frame(capture, raw);
+            Check(result, "Copy screen frame");
+            if (_paused || wake.IsCancellationRequested) continue;
+
+            haveRaw |= result == 0;
+            var effectTime = _effects.Clock();
+            var showEffects = _effects.HasVisuals(effectTime);
+            if (haveRaw && (showEffects || result == 0 || effectsWereVisible))
+            {
+                Buffer.BlockCopy(raw, 0, pixels, 0, pixels.Length);
+                if (showEffects)
+                    WithFrame(pixels, _region.Size, frame =>
+                    {
+                        using var graphics = Graphics.FromImage(frame);
+                        _effects.Paint(graphics, effectTime);
+                    });
+                effectsWereVisible = showEffects;
+                lock (_frameLock)
+                {
+                    var previous = _latest ?? spare;
+                    _latest = pixels;
+                    pixels = previous;
+                }
+            }
+            if (_latest is not null)
+            {
+                write(_latest);
+                Interlocked.Increment(ref _writtenFrames);
+                _firstFrame.TrySetResult();
+            }
+            else if (timer.Elapsed > TimeSpan.FromSeconds(4))
+            {
+                throw new TimeoutException("The capture API returned no frames.");
+            }
+
+            nextTick += frameInterval;
+            if (nextTick < timer.Elapsed - frameInterval)
+                nextTick = timer.Elapsed;
+        }
+    }
+
+    private static void Check(int result, string operation)
+    {
+        if (result < 0)
+            throw new InvalidOperationException($"{operation} failed (0x{result:X8}).", Marshal.GetExceptionForHR(result));
+    }
+
+    public void Dispose() => _stop.Dispose();
+}
