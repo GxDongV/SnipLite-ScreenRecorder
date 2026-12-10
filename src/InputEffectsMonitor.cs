@@ -24,6 +24,7 @@ internal sealed class InputEffectsMonitor : IDisposable
     private nint _keyboardHook;
     private nint _mouseHook;
     private RecordingFeatures _enabled;
+    private bool _preview;
 
     public InputEffectsMonitor(Form owner, Rectangle selection, InputEffects effects, IPluginHost host)
     {
@@ -37,10 +38,10 @@ internal sealed class InputEffectsMonitor : IDisposable
         _timer.Tick += (_, _) => RefreshPreview();
     }
 
-    internal void SetEnabled(RecordingFeatures requested)
+    internal void SetEnabled(RecordingFeatures requested, bool preview = false)
     {
         var enabled = requested & RecordingFeatures.Visual;
-        if (_enabled == enabled) return;
+        if (_enabled == enabled && _preview == preview) return;
 
         SetHook(ref _keyboardHook, enabled.HasFlag(RecordingFeatures.Keyboard), 13, _keyboardCallback);
         try { SetHook(ref _mouseHook, enabled.HasFlag(RecordingFeatures.Clicks), 14, _mouseCallback); }
@@ -61,8 +62,14 @@ internal sealed class InputEffectsMonitor : IDisposable
         }
         _effects.Clear(_enabled & ~enabled);
         _enabled = enabled;
-        _timer.Enabled = enabled != RecordingFeatures.None;
-        if (enabled == RecordingFeatures.None) _window.Hide();
+        _preview = preview;
+        if (enabled == RecordingFeatures.None)
+        {
+            _timer.Stop();
+            _window.Hide();
+        }
+        else if (enabled.HasFlag(RecordingFeatures.Trail))
+            _timer.Start();
     }
 
     private void RefreshPreview()
@@ -71,7 +78,7 @@ internal sealed class InputEffectsMonitor : IDisposable
         if (_enabled.HasFlag(RecordingFeatures.Trail))
         {
             var cursor = Cursor.Position;
-            var point = _owner.Bounds.Contains(cursor) ? new Point(-1, -1) : ToLocal(cursor);
+            var point = IsEffectPoint(cursor) ? ToLocal(cursor) : new Point(-1, -1);
             _effects.RecordPoint(point, now);
         }
 
@@ -79,6 +86,7 @@ internal sealed class InputEffectsMonitor : IDisposable
         if (area.IsEmpty)
         {
             _window.Hide();
+            if (!_enabled.HasFlag(RecordingFeatures.Trail)) _timer.Stop();
             return;
         }
         try
@@ -95,6 +103,8 @@ internal sealed class InputEffectsMonitor : IDisposable
         }
     }
 
+    private bool IsEffectPoint(Point point) => _selection.Contains(point) && !_owner.Bounds.Contains(point);
+
     private Point ToLocal(Point point) => point - new Size(_selection.Location);
 
     private nint KeyboardEvent(int code, nint message, nint data)
@@ -108,11 +118,12 @@ internal sealed class InputEffectsMonitor : IDisposable
                 _held.Remove(key);
                 if (modifier) _effects.ReleaseModifier(key);
             }
-            else if ((message is 0x100 or 0x104) && _held.Add(key))
+            else if ((message is 0x100 or 0x104) && _held.Add(key) && (!_preview || IsEffectPoint(Cursor.Position)))
             {
                 var time = _effects.Clock();
                 if (modifier) _effects.RecordModifier(key, KeyLabel(key), time);
                 else _effects.RecordKey(ModifierPrefix() + KeyLabel(key), time);
+                _timer.Start();
             }
         }
         return CallNextHookEx(0, code, message, data);
@@ -159,7 +170,11 @@ internal sealed class InputEffectsMonitor : IDisposable
         if (code >= 0 && message is 0x201 or 0x204 or 0x207 or 0x20b)
         {
             var point = new Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
-            if (!_owner.Bounds.Contains(point)) _effects.RecordClick(ToLocal(point), _effects.Clock());
+            if (IsEffectPoint(point))
+            {
+                _effects.RecordClick(ToLocal(point), _effects.Clock());
+                _timer.Start();
+            }
         }
         return CallNextHookEx(0, code, message, data);
     }

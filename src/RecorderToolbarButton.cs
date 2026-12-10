@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
+using SnipLite.Plugin.Abstractions;
 
 namespace SnipLite.ScreenRecorder;
 
@@ -21,6 +22,7 @@ internal sealed class RecorderToolbarButton : Button
     private bool _hover;
     private bool _pressed;
     private AudioIndicator _audio;
+    private readonly IPluginIconUi? _icons;
 
     internal void SetAudio(AudioIndicator value)
     {
@@ -33,8 +35,9 @@ internal sealed class RecorderToolbarButton : Button
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal bool Selected { get; set; }
 
-    public RecorderToolbarButton()
+    internal RecorderToolbarButton(IPluginIconUi? icons)
     {
+        _icons = icons;
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         FlatStyle = FlatStyle.Flat;
         UseVisualStyleBackColor = false;
@@ -86,6 +89,9 @@ internal sealed class RecorderToolbarButton : Button
             _audio.Draw(graphics, Glyph, icon, color);
             return;
         }
+
+        if (Glyph is not ("record" or "finish") && _icons?.TryDrawIcon(graphics, Glyph, icon, color) == true)
+            return;
 
         if (Glyph is not ("record" or "pause" or "resume" or "finish"))
         {

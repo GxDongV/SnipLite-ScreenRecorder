@@ -12,10 +12,10 @@ internal sealed class RecorderSettingsForm : Form
         _options = options;
         Text = T("Screen recorder settings", "屏幕录制设置", "螢幕錄製設定");
         StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = FormBorderStyle.Sizable;
         ShowInTaskbar = false;
-        MaximizeBox = MinimizeBox = false;
-        AutoScaleMode = AutoScaleMode.Font;
+        MinimizeBox = false;
+        AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(740, 575);
 
         var video = Page();
@@ -26,8 +26,9 @@ internal sealed class RecorderSettingsForm : Form
         var folder = new TextBox { Text = options.Folder, ReadOnly = true, AccessibleName = folderLabel };
         var browse = ui.CreateSettingsButton(T("Browse…", "浏览…", "瀏覽…"));
         browse.Dock = DockStyle.Right;
-        browse.Width = TextRenderer.MeasureText(browse.Text, Font).Width + 26;
-        browse.FontChanged += (_, _) => browse.Width = TextRenderer.MeasureText(browse.Text, browse.Font).Width + 26;
+        browse.Width = browse.GetPreferredSize(Size.Empty).Width;
+        browse.FontChanged += (_, _) => browse.Width = browse.GetPreferredSize(Size.Empty).Width;
+        browse.DpiChangedAfterParent += (_, _) => browse.Width = browse.GetPreferredSize(Size.Empty).Width;
         browse.Click += (_, _) =>
         {
             using var picker = new FolderBrowserDialog { SelectedPath = _options.Folder, UseDescriptionForTitle = true, Description = folderLabel };
@@ -87,10 +88,8 @@ internal sealed class RecorderSettingsForm : Form
 
         var save = ui.CreateSettingsButton(T("Save", "保存", "儲存"));
         save.DialogResult = DialogResult.OK;
-        save.Size = new Size(85, 31);
         var cancel = ui.CreateSettingsButton(T("Cancel", "取消", "取消"));
         cancel.DialogResult = DialogResult.Cancel;
-        cancel.Size = new Size(85, 31);
         if (readOnly)
         {
             Text += " · " + T("Recording (read-only)", "录制中（只读）", "錄製中（唯讀）");
@@ -102,7 +101,7 @@ internal sealed class RecorderSettingsForm : Form
             AcceptButton = save;
         }
         CancelButton = cancel;
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12, 4, 12, 4),
+        var actions = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill, Padding = new Padding(12, 8, 12, 8),
             FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
         actions.Controls.Add(cancel);
         if (!readOnly) actions.Controls.Add(save);
@@ -110,7 +109,7 @@ internal sealed class RecorderSettingsForm : Form
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(ui.CreateSettingsNavigation([
             (T("Video", "视频", "影片"), "window", WrapPage(video)),
             (T("Animation", "动图", "動圖"), "image", WrapPage(animation)),
@@ -138,7 +137,7 @@ internal sealed class RecorderSettingsForm : Form
         void Row(TableLayoutPanel table, string name, Control field)
         {
             var row = table.RowCount++;
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             table.Controls.Add(ui.CreateSettingRow(name, field), 0, row);
         }
 

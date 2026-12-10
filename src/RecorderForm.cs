@@ -50,6 +50,7 @@ internal sealed class RecorderForm : Form
     private RecorderStatusWindow? _status;
     private SelectionOutline? _outline;
     private bool _overlayFailed;
+    private bool _inputPreviewSuspended;
     private RecordingSession? _session;
     private string _saveFolder;
     private bool _paused;
@@ -101,7 +102,14 @@ internal sealed class RecorderForm : Form
         _openSettings.Click += (_, _) =>
         {
             ClearHoverTip();
-            _settings.Show(this, readOnly: _session is not null);
+            _inputPreviewSuspended = true;
+            UpdateInputEffects();
+            try { _settings.Show(this, readOnly: _session is not null); }
+            finally
+            {
+                _inputPreviewSuspended = false;
+                RestoreInputPreview();
+            }
         };
         _close = MakeButton("close", Local("Close", "关闭", "關閉"));
         _close.Click += (_, _) => Close();
@@ -290,6 +298,7 @@ internal sealed class RecorderForm : Form
         _tips.SetToolTip(_toolbarHandle, label);
         PlaceControls();
         PlacePanel();
+        if (_session is null) RestoreInputPreview();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -384,6 +393,8 @@ internal sealed class RecorderForm : Form
                 SetToolbarCollapsed(true);
             }
 
+            // The encoder starts in the session constructor. Discard pre-recording effects first.
+            _input.SetEnabled(RecordingFeatures.None);
             using var session = new RecordingSession(_region, _saveFolder, _hostToken, format, _effects, _features,
                 options, previewStopped);
             _session = session;
@@ -428,6 +439,7 @@ internal sealed class RecorderForm : Form
             UpdateClock();
             RefreshButtons();
             if (_closeRequested) Close();
+            else RestoreInputPreview();
         }
     }
 
@@ -613,8 +625,27 @@ internal sealed class RecorderForm : Form
             button.Invalidate();
         }
         _session?.SetAudio(_features, _settings.Current);
-        _input.SetEnabled(_ready && !_paused && !_stopping ? _features : RecordingFeatures.None);
+        UpdateInputEffects();
         UpdateAudioStatus();
+    }
+
+    private void UpdateInputEffects()
+    {
+        var preview = _session is null && Visible && !_toolbarCollapsed && !_inputPreviewSuspended
+            && !_overlayFailed && !_closeRequested && !_hostToken.IsCancellationRequested;
+        var recording = _ready && !_paused && !_stopping;
+        _input.SetEnabled(preview || recording ? _features : RecordingFeatures.None, preview);
+    }
+
+    private void RestoreInputPreview()
+    {
+        if (_session is not null || _disposing) return;
+        try { UpdateInputEffects(); }
+        catch (Win32Exception error)
+        {
+            _host.Log("Could not restore the recording effects preview.", error);
+            SetMessage(Local("Input preview unavailable", "无法预览键鼠提示", "無法預覽鍵鼠提示"), error.Message, notify: true);
+        }
     }
 
     private void UpdateFeatureTip(RecorderToolbarButton button)
@@ -697,7 +728,7 @@ internal sealed class RecorderForm : Form
             ShowCheckMargin = true,
             DropShadowEnabled = false,
             ShowItemToolTips = false,
-            Renderer = new RecorderAudioMenuRenderer(this),
+            Renderer = new RecorderAudioMenuRenderer(this, _host as IPluginIconUi),
             Padding = new Padding(Px(4)),
             AccessibleName = mic ? Local("Microphone devices", "麦克风设备", "麥克風裝置")
                 : Local("System audio devices", "系统声音设备", "系統聲音裝置")
@@ -820,7 +851,7 @@ internal sealed class RecorderForm : Form
 
     private RecorderToolbarButton MakeButton(string glyph, string caption)
     {
-        var button = new RecorderToolbarButton
+        var button = new RecorderToolbarButton(_host as IPluginIconUi)
         {
             Text = caption,
             AccessibleName = caption,

@@ -119,8 +119,8 @@ internal sealed class SelectionOutline : RecordingOverlayWindow
 internal sealed class RecorderStatusWindow : RecordingOverlayWindow
 {
     private readonly Rectangle _selection;
-    private readonly RecorderToolbarButton _handle = new() { Glyph = "grip", Cursor = Cursors.SizeAll, TabStop = false };
-    private readonly RecorderToolbarButton _collapse = new() { Glyph = "collapse", Cursor = Cursors.Hand, TabStop = false };
+    private readonly RecorderToolbarButton _handle;
+    private readonly RecorderToolbarButton _collapse;
     private StatusPosition _position;
     private Point? _customLocation;
     private bool _collapsed;
@@ -187,6 +187,9 @@ internal sealed class RecorderStatusWindow : RecordingOverlayWindow
         _position = position;
         _host = host;
         AccessibleName = new PluginText("Recording status", "录制状态", "錄製狀態").Get(host.Language);
+        var icons = host as IPluginIconUi;
+        _handle = new RecorderToolbarButton(icons) { Glyph = "grip", Cursor = Cursors.SizeAll, TabStop = false };
+        _collapse = new RecorderToolbarButton(icons) { Glyph = "collapse", Cursor = Cursors.Hand, TabStop = false };
         _handle.AccessibleName = new PluginText("Drag status bar", "拖动状态栏", "拖曳狀態列").Get(host.Language);
         _collapse.AccessibleName = new PluginText("Collapse status bar", "收起状态栏", "收合狀態列").Get(host.Language);
         Controls.AddRange([_handle, _collapse]);

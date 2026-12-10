@@ -1,5 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using SnipLite.Plugin.Abstractions;
 
 namespace SnipLite.ScreenRecorder;
 
@@ -60,7 +61,7 @@ internal sealed record RecorderAudioDevice(string Id, string Name)
     }
 }
 
-internal sealed class RecorderAudioMenuRenderer(Control anchor) : ToolStripProfessionalRenderer
+internal sealed class RecorderAudioMenuRenderer(Control anchor, IPluginIconUi? icons) : ToolStripProfessionalRenderer
 {
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) =>
         e.Graphics.Clear(anchor.BackColor);
@@ -77,8 +78,12 @@ internal sealed class RecorderAudioMenuRenderer(Control anchor) : ToolStripProfe
         e.Graphics.FillPath(brush, shape);
     }
 
-    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) =>
-        SnipLite.FluentIcons.Draw(e.Graphics, "check", e.ImageRectangle, RecorderPalette.From(anchor).Accent);
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+    {
+        var color = RecorderPalette.From(anchor).Accent;
+        if (icons?.TryDrawIcon(e.Graphics, "check", e.ImageRectangle, color) != true)
+            SnipLite.FluentIcons.Draw(e.Graphics, "check", e.ImageRectangle, color);
+    }
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {

@@ -1,9 +1,9 @@
 {
   "id": "sniplite.screen-recorder",
   "name": "Screen recorder / 屏幕录制",
-  "version": "0.5.12",
+  "version": "0.5.14",
   "apiVersion": 1,
-  "minHostVersion": "0.3.31",
+  "minHostVersion": "0.3.36",
   "entryAssembly": "SnipLite.ScreenRecorder.dll",
   "entryType": "SnipLite.ScreenRecorder.RecorderPlugin",
   "architecture": "x64",
