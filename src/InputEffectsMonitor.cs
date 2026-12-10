@@ -244,7 +244,13 @@ internal sealed class InputEffectsMonitor : IDisposable
 
             if (!Visible) RecordingWindowAffinity.Exclude(this);
             _surface!.Present(Handle, _selection.Location, area, _effects, now);
-            if (!Visible) Show(owner);
+            if (!Visible)
+            {
+                Show(owner);
+                RecordingWindowAffinity.Raise(Handle);
+            }
+            else
+                RecordingWindowAffinity.KeepAboveForeground(Handle);
         }
 
         protected override void Dispose(bool disposing)

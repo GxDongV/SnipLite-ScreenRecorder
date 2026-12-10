@@ -39,6 +39,27 @@ internal static class RecordingWindowAffinity
         SetWindowPos(window, toolbar, 0, 0, 0, 0, noMoveSizeOrActivate);
     }
 
+    public static void Raise(nint window) => PlaceBehind(window, new nint(-1)); // HWND_TOPMOST
+
+    public static void KeepAboveForeground(nint window)
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == 0 || foreground == window) return;
+        const uint previousWindow = 3;
+        for (var above = GetWindow(window, previousWindow); above != 0; above = GetWindow(above, previousWindow))
+        {
+            if (above != foreground) continue;
+            Raise(window);
+            break;
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint window, int attribute, in int value, int size);
 

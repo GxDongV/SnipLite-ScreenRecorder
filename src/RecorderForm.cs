@@ -34,7 +34,7 @@ internal sealed class RecorderForm : Form
     private static readonly string[] Formats = ["MP4", "GIF", "APNG", "WebP"];
     private readonly Button _format;
     private string _selectedFormat = Formats[0];
-    private readonly Label _time = new();
+    private readonly ElapsedLabel _time = new();
     private readonly ToolTip _tips = new() { Active = false };
     private readonly ToolTip _feedback = new();
     private RecorderHintWindow? _controlTip;
@@ -136,7 +136,12 @@ internal sealed class RecorderForm : Form
         EnableFocusTip(_format);
         Controls.Add(_format);
 
-        _time.TextAlign = ContentAlignment.MiddleCenter;
+        _time.FontChanged += (_, _) =>
+        {
+            if (!IsHandleCreated || !Visible || _disposing) return;
+            PlaceControls();
+            PlacePanel();
+        };
         _time.AccessibleName = Local("Elapsed time", "录制时长", "錄製時間");
         Controls.Add(_time);
 
@@ -227,12 +232,27 @@ internal sealed class RecorderForm : Form
 
     private int Px(int value) => (int)Math.Round(value * DeviceDpi / 96f);
 
-    private void PlaceControls()
+    private void PlaceControls() => ArrangeControls(Screen.FromRectangle(_region).WorkingArea.Width);
+
+    private void ArrangeControls(int workWidth)
     {
-        const int buttonSize = 34;
         const int gap = 2;
+        const int regularButtonSize = 34;
+        var timeWidth = _time.MeasureWidth(Px(8));
+        var clockWidth = (int)Math.Ceiling(timeWidth * 96d / DeviceDpi);
         const int padding = 5;
         const int groupGap = 9;
+        const int formatWidth = 84;
+        var actions = new[] { _start, _pause, _stop, _copy, _folder };
+        var commands = new[] { _openSettings, _collapseToolbar, _close };
+        var buttonSize = regularButtonSize;
+        if (!_toolbarCollapsed)
+        {
+            var available = (int)Math.Floor(workWidth * 96d / DeviceDpi);
+            var buttonCount = 1 + actions.Length + _featureButtons.Count + commands.Length;
+            var fixedWidth = 2 * padding + 2 * (groupGap - gap) + formatWidth + clockWidth + 4 - gap;
+            buttonSize = Math.Clamp((available - fixedWidth) / buttonCount - gap, 24, regularButtonSize);
+        }
         var x = padding;
         var tab = 0;
         PlaceButton(_toolbarHandle);
@@ -243,7 +263,7 @@ internal sealed class RecorderForm : Form
             return;
         }
 
-        foreach (var button in new[] { _start, _pause, _stop, _copy, _folder })
+        foreach (var button in actions)
             PlaceButton(button);
         _actionsDivider = x + (groupGap - gap) / 2;
         x += groupGap - gap;
@@ -254,22 +274,40 @@ internal sealed class RecorderForm : Form
 
         _format.SetBounds(Px(x + 3), Px(8), Px(77), Px(28));
         _format.TabIndex = tab++;
-        x += 84;
-        _time.SetBounds(Px(x), Px(padding), Px(63), Px(buttonSize));
-        x += 67;
-        PlaceButton(_openSettings);
-        PlaceButton(_collapseToolbar);
-        PlaceButton(_close);
-        ClientSize = new Size(Px(x - gap + padding), Px(buttonSize + padding * 2));
+        x += formatWidth;
+        _time.SetBounds(Px(x), Px(padding), timeWidth, Px(regularButtonSize));
+        x += clockWidth + 4;
+        foreach (var button in commands)
+            PlaceButton(button);
+        ClientSize = new Size(Px(x - gap + padding), Px(regularButtonSize + padding * 2));
 
         void PlaceButton(RecorderToolbarButton button)
         {
-            button.SetBounds(Px(x), Px(padding), Px(buttonSize), Px(buttonSize));
+            button.SetBounds(Px(x), Px(padding), Px(buttonSize), Px(regularButtonSize));
             button.TabIndex = tab++;
             x += buttonSize + gap;
         }
 
         UpdateShape();
+    }
+
+    private sealed class ElapsedLabel : Label
+    {
+        private const TextFormatFlags TextFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+        internal int MeasureWidth(int padding)
+        {
+            using var graphics = CreateGraphics();
+            // Some interface fonts use proportional figures.
+            var digitWidth = "0123456789".Max(digit =>
+                TextRenderer.MeasureText(graphics, digit.ToString(), Font, Size.Empty, TextFlags).Width);
+            var colonWidth = TextRenderer.MeasureText(graphics, ":", Font, Size.Empty, TextFlags).Width;
+            return digitWidth * 6 + colonWidth * 2 + padding;
+        }
+
+        protected override void OnPaint(PaintEventArgs e) =>
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor,
+                TextFlags | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
     }
 
     private void UpdateShape()
