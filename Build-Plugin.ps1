@@ -28,6 +28,7 @@ if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or -not (Get-Command cl.exe -ErrorAction 
     $setupLine = "call ""$vcvars"" >nul"
 }
 
+$echo = & (Join-Path $PSScriptRoot 'Build-Echo.ps1') -SetupLine $setupLine -Artifacts $artifacts
 $webp = & (Join-Path $PSScriptRoot 'Build-WebP.ps1') -VisualStudio $installation -Artifacts $artifacts
 $source = Join-Path $PSScriptRoot 'native\RecorderNative.cpp'
 $nativeDll = Join-Path $nativeOutput 'ScreenRecorder.Native.dll'
@@ -37,7 +38,7 @@ $buildCmd = Join-Path $nativeOutput 'build-native.cmd'
 $setupLine
 if errorlevel 1 exit /b %errorlevel%
 cd /d "$nativeOutput"
-cl.exe /nologo /LD /MT /O2 /std:c++20 /EHsc /W4 /utf-8 /I"$($webp.Include)" "$source" /Fe:"$nativeDll" /link d3d11.lib dxgi.lib gdi32.lib windowsapp.lib ole32.lib user32.lib mfplat.lib mfreadwrite.lib mfuuid.lib /LIBPATH:"$($webp.Library)" libwebpmux.lib libwebp.lib libsharpyuv.lib
+cl.exe /nologo /LD /MT /O2 /std:c++20 /EHsc /W4 /utf-8 /I"$($webp.Include)" /I"$($echo.Include)" "$source" /Fe:"$nativeDll" /link d3d11.lib dxgi.lib gdi32.lib windowsapp.lib ole32.lib user32.lib mfplat.lib mfreadwrite.lib mfuuid.lib /LIBPATH:"$($webp.Library)" libwebpmux.lib libwebp.lib libsharpyuv.lib "$($echo.Library)"
 "@ | Set-Content -LiteralPath $buildCmd -Encoding oem
 & $buildCmd
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build the native screen recorder.' }
@@ -50,9 +51,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to build the screen recorder plugin.' }
 $output = Join-Path $managedOutput 'bin\SnipLite.ScreenRecorder\release'
 $manifest = Get-Content -LiteralPath (Join-Path $output 'plugin.json') -Raw | ConvertFrom-Json
 $package = Join-Path $artifacts "$($manifest.id)-$($manifest.version)-win-x64.snipplugin"
+Copy-Item -LiteralPath $echo.License -Destination (Join-Path $output 'SpeexDSP-COPYING')
 Copy-Item -LiteralPath $webp.License -Destination (Join-Path $output 'libwebp-COPYING')
 Copy-Item -LiteralPath $webp.Patents -Destination (Join-Path $output 'libwebp-PATENTS')
-$paths = 'plugin.json', 'SnipLite.ScreenRecorder.dll', 'SnipLite.ScreenRecorder.deps.json', 'ScreenRecorder.Native.dll', 'assets/record.png', 'LICENSE', 'libwebp-COPYING', 'libwebp-PATENTS'
+$paths = 'plugin.json', 'SnipLite.ScreenRecorder.dll', 'SnipLite.ScreenRecorder.deps.json', 'ScreenRecorder.Native.dll', 'assets/record.png', 'LICENSE', 'libwebp-COPYING', 'libwebp-PATENTS', 'SpeexDSP-COPYING'
 Add-Type -AssemblyName System.IO.Compression
 $stream = [IO.File]::Create($package)
 try {

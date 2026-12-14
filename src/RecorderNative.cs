@@ -58,6 +58,15 @@ internal static class RecorderNative
     internal static extern int sr_set_audio_devices(nint writer, string? microphone, string? systemSound);
 
     [DllImport(Library, ExactSpelling = true)]
+    internal static extern void sr_wait_frame(nint writer, Microsoft.Win32.SafeHandles.SafeWaitHandle cancel, long ticks);
+
+    [DllImport(Library, ExactSpelling = true)]
+    internal static extern void sr_set_echo_cancellation(nint writer, [MarshalAs(UnmanagedType.Bool)] bool enabled);
+
+    [DllImport(Library, ExactSpelling = true)]
+    internal static extern long sr_elapsed_ticks(nint writer);
+
+    [DllImport(Library, ExactSpelling = true)]
     internal static extern uint sr_update_audio(nint writer, uint sources, [MarshalAs(UnmanagedType.Bool)] bool paused,
         out uint microphonePeak, out uint systemPeak);
 

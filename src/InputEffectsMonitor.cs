@@ -12,7 +12,7 @@ internal sealed class InputEffectsMonitor : IDisposable
     private readonly Rectangle _selection;
     private readonly InputEffects _effects;
     private readonly EffectWindow _window;
-    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 16 };
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = InputEffects.SampleInterval };
     private readonly HookProcedure _keyboardCallback;
     private readonly HookProcedure _mouseCallback;
     private readonly HashSet<Keys> _held = [];

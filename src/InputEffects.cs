@@ -19,8 +19,58 @@ internal enum RecordingFeatures
 internal sealed class InputEffects(Size size) : IDisposable
 {
     private const int KeyLifetime = 300;
-    private const int TrailLifetime = 320;
-    private const int ClickLifetime = 460;
+    private int _trailLifetime = 320;
+    private Color _trailColor = Color.FromArgb(73, 174, 255);
+    private ClickStyle _style = ClickStyle.Rays;
+    private TrailStyle _trailStyle;
+    private Color _clickColor = Color.FromArgb(34, 157, 255);
+
+    internal const int SampleInterval = 16;
+    private Guid _revision;
+    private int _clickSize = 88;
+    private ClickGif? _gif;
+    private string? _gifPath;
+    private byte[]? _import;
+    private int ClickLifetime => _gif?.Duration ?? ClickAnimation.Lifetime;
+    internal (Size Size, int Count, int Duration)? GifInfo =>
+        _gif is { } gif ? (gif.Size, gif.Count, gif.Duration) : null;
+
+    internal bool Configure(RecorderOptions options)
+    {
+        var custom = options.MouseClickStyle == ClickStyle.CustomGif;
+        var reuse = custom && _gif != null && _clickSize == options.ClickSize &&
+            _revision == options.GifRevision && _gifPath == options.GifPath && _import == options.ImportedGif;
+        ClickGif? next = null;
+        if (custom && !reuse)
+        {
+            try
+            {
+                var data = options.ImportedGif ?? (options.GifPath != null ? ClickGif.Read(options.GifPath) : null);
+                if (data != null) next = ClickGif.Load(data, options.ClickSize);
+            }
+            catch (Exception e) when (ClickGif.IsLoadError(e)) { }
+        }
+        lock (_gate)
+        {
+            if (!reuse)
+            {
+                _gif?.Dispose();
+                _gif = next;
+                _revision = options.GifRevision;
+                _gifPath = options.GifPath;
+                _import = options.ImportedGif;
+            }
+            if (_style != options.MouseClickStyle || _clickSize != options.ClickSize || (custom && !reuse))
+                _clicks.Clear();
+            _style = custom && _gif == null ? ClickStyle.Rays : options.MouseClickStyle;
+            _clickColor = options.ClickColor(_style);
+            _clickSize = options.ClickSize;
+            _trailStyle = options.MouseTrailStyle;
+            _trailLifetime = options.TrailMilliseconds;
+            _trailColor = Color.FromArgb(options.TrailRgb | unchecked((int)0xFF000000));
+            return !custom || _gif != null;
+        }
+    }
     private readonly object _gate = new();
     private readonly List<(string Text, long Time, Keys HeldModifier)> _keys = new(3);
     private readonly List<(Point Point, long Time)> _trail = new(20);
@@ -71,9 +121,9 @@ internal sealed class InputEffects(Size size) : IDisposable
                 if (last.Point == point) return;
                 var dx = point.X - last.Point.X;
                 var dy = point.Y - last.Point.Y;
-                if (now - last.Time >= TrailLifetime || dx * dx + dy * dy > 320 * 320) _trail.Clear();
+                if (now - last.Time >= _trailLifetime || dx * dx + dy * dy > 320 * 320) _trail.Clear();
             }
-            AddLimited(_trail, (point, now), 20);
+            AddLimited(_trail, (point, now), 64);
         }
     }
 
@@ -120,7 +170,7 @@ internal sealed class InputEffects(Size size) : IDisposable
     private void Prune(long now)
     {
         PruneKeys(now);
-        while (_trail.Count != 0 && now - _trail[0].Time >= TrailLifetime) _trail.RemoveAt(0);
+        while (_trail.Count != 0 && now - _trail[0].Time >= _trailLifetime) _trail.RemoveAt(0);
         while (_clicks.Count != 0 && now - _clicks[0].Time >= ClickLifetime) _clicks.RemoveAt(0);
     }
 
@@ -139,7 +189,7 @@ internal sealed class InputEffects(Size size) : IDisposable
                     Math.Min(200, size.Width), Math.Min(110, size.Height));
             if (_trail.Count > 1)
                 foreach (var item in _trail) Include(item.Point, 14);
-            foreach (var item in _clicks) Include(item.Point, 33);
+            foreach (var item in _clicks) Include(item.Point, _clickSize / 2 + 2);
             return Rectangle.Intersect(new Rectangle(Point.Empty, size), bounds);
 
             void Include(Point center, int radius)
@@ -156,30 +206,21 @@ internal sealed class InputEffects(Size size) : IDisposable
         {
             Prune(now);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using var trail = new Pen(Color.White) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            for (var index = 1; index < _trail.Count; index++)
-            {
-                var previous = _trail[index - 1];
-                var current = _trail[index];
-                var life = 1 - (now - current.Time) / (float)TrailLifetime;
-                trail.Width = 1.2f + 7 * life;
-                trail.Color = preview ? Color.FromArgb(90, (int)(145 + 85 * life), 255)
-                    : Color.FromArgb((int)(36 + 180 * life), 73, 174, 255);
-                var start = index == 1 ? previous.Point : Middle(_trail[index - 2].Point, previous.Point);
-                var end = Middle(previous.Point, current.Point);
-                graphics.DrawBezier(trail, start, Toward(start, previous.Point), Toward(end, previous.Point), end);
-                if (index == _trail.Count - 1) graphics.DrawLine(trail, end, current.Point);
-            }
+            TrailAnimation.Draw(graphics, _trail, now, _trailLifetime, _trailStyle, _trailColor);
 
-            using var outline = new Pen(Color.FromArgb(220, 145, 94, 14), 5);
-            using var ring = new Pen(Color.Gold, 3);
             foreach (var (point, time) in _clicks)
             {
-                var phase = Math.Clamp((now - time) / (float)ClickLifetime, 0, 1);
-                var radius = 6 + 23 * MathF.Sin(MathF.PI * phase);
-                ring.Color = Color.FromArgb(preview ? 255 : 255 - (int)(120 * phase), 255, 218, 36);
-                graphics.DrawEllipse(outline, point.X - radius, point.Y - radius, radius * 2, radius * 2);
-                graphics.DrawEllipse(ring, point.X - radius, point.Y - radius, radius * 2, radius * 2);
+                if (_gif != null)
+                {
+                    _gif.Paint(graphics, point, (int)(now - time));
+                    continue;
+                }
+                var state = graphics.Save();
+                graphics.TranslateTransform(point.X, point.Y);
+                var scale = _clickSize / (ClickAnimation.Extent * 2f);
+                graphics.ScaleTransform(scale, scale);
+                ClickAnimation.Draw(graphics, Point.Empty, (now - time) / (float)ClickAnimation.Lifetime, _style, _clickColor);
+                graphics.Restore(state);
             }
 
             if (_keys.Count == 0) return;
@@ -200,11 +241,14 @@ internal sealed class InputEffects(Size size) : IDisposable
         }
     }
 
-    private static PointF Middle(Point first, Point second) =>
-        new((first.X + second.X) * .5f, (first.Y + second.Y) * .5f);
 
-    private static PointF Toward(PointF endpoint, Point corner) =>
-        new(endpoint.X + (corner.X - endpoint.X) * (2f / 3), endpoint.Y + (corner.Y - endpoint.Y) * (2f / 3));
 
-    public void Dispose() => _font.Dispose();
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _gif?.Dispose();
+            _font.Dispose();
+        }
+    }
 }

@@ -27,6 +27,21 @@ internal sealed record RecorderOptions(string Folder, StatusPosition StatusPosit
     public string? SystemAudioDevice { get; init; }
     public int VideoResolution { get; init; }
     public int VideoFps { get; init; } = 20;
+    public ClickStyle MouseClickStyle { get; init; } = ClickStyle.Rays;
+    public Guid GifRevision { get; init; }
+    public int ClickSize { get; init; } = 88;
+    internal static readonly int[] ClickSizes = [24, 32, 48, 64, 72, 88, 96, 112, 128, 160, 192, 224, 256];
+    public string? ClickGifName { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? GifPath { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public byte[]? ImportedGif { get; init; }
+    public TrailStyle MouseTrailStyle { get; init; }
+    public int? ClickRgb { get; init; }
+    internal Color ClickColor(ClickStyle style) => Color.FromArgb(unchecked((int)0xFF000000) |
+        (ClickRgb ?? (style == ClickStyle.Classic ? 0xFFDA24 : 0x229DFF)));
+    public int TrailRgb { get; init; } = 0x49AEFF;
+    public int TrailMilliseconds { get; init; } = 320;
+    internal static readonly int[] TrailLengths = [120, 200, 320, 480, 640, 800];
+    public bool EchoCancellation { get; init; } = true;
     public bool SeparateAudio { get; init; }
     public PictureQuality Quality { get; init; } = PictureQuality.High;
     public int AnimationResolution { get; init; }
@@ -96,6 +111,13 @@ internal sealed class RecorderSettings
                 AnimationResolution = RecorderOptions.Resolutions.Contains(saved.AnimationResolution) ? saved.AnimationResolution : fallback.AnimationResolution,
                 VideoFps = RecorderOptions.VideoRates.Contains(saved.VideoFps) ? saved.VideoFps : fallback.VideoFps,
                 AnimationFps = RecorderOptions.AnimationRates.Contains(saved.AnimationFps) ? saved.AnimationFps : fallback.AnimationFps,
+                ClickSize = RecorderOptions.ClickSizes.Contains(saved.ClickSize) ? saved.ClickSize : fallback.ClickSize,
+                GifPath = saved.ClickGifName == null ? null : Path.Combine(_directory, "click-effect.gif"),
+                MouseClickStyle = Enum.IsDefined(saved.MouseClickStyle) ? saved.MouseClickStyle : fallback.MouseClickStyle,
+                MouseTrailStyle = Enum.IsDefined(saved.MouseTrailStyle) ? saved.MouseTrailStyle : fallback.MouseTrailStyle,
+                ClickRgb = saved.ClickRgb is >= 0 and <= 0xFFFFFF ? saved.ClickRgb : null,
+                TrailRgb = saved.TrailRgb is >= 0 and <= 0xFFFFFF ? saved.TrailRgb : fallback.TrailRgb,
+                TrailMilliseconds = RecorderOptions.TrailLengths.Contains(saved.TrailMilliseconds) ? saved.TrailMilliseconds : fallback.TrailMilliseconds,
                 Quality = Enum.IsDefined(saved.Quality) ? saved.Quality : fallback.Quality,
                 Encoder = Enum.IsDefined(saved.Encoder) ? saved.Encoder : fallback.Encoder,
                 Preset = Enum.IsDefined(saved.Preset) ? saved.Preset : fallback.Preset,
@@ -111,7 +133,8 @@ internal sealed class RecorderSettings
 
     public void Show(IWin32Window owner, bool readOnly = false)
     {
-        using var dialog = new RecorderSettingsForm(_host, Current, readOnly);
+        var page = new RecorderSettingsForm(_host, Current, readOnly);
+        using var dialog = page.Window;
         if (owner is RecorderForm toolbar)
         {
             dialog.Owner = toolbar;
@@ -119,7 +142,7 @@ internal sealed class RecorderSettings
             RecordingWindowAffinity.Exclude(dialog);
         }
         if (dialog.ShowDialog(owner) == DialogResult.OK)
-            Save(dialog.Options with
+            Save(page.Options with
             {
                 MicrophoneDevice = Current.MicrophoneDevice,
                 SystemAudioDevice = Current.SystemAudioDevice
@@ -129,6 +152,13 @@ internal sealed class RecorderSettings
     internal void Save(RecorderOptions options)
     {
         Directory.CreateDirectory(_directory);
+        if (options.ImportedGif is { } gif)
+        {
+            var target = Path.Combine(_directory, "click-effect.gif");
+            File.WriteAllBytes(target + ".tmp", gif);
+            File.Move(target + ".tmp", target, overwrite: true);
+            options = options with { ImportedGif = null, GifPath = target, GifRevision = Guid.NewGuid() };
+        }
         var temporaryPath = SettingsPath + ".tmp";
         File.WriteAllText(temporaryPath, JsonSerializer.Serialize(options));
         File.Move(temporaryPath, SettingsPath, overwrite: true);

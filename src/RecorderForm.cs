@@ -69,6 +69,7 @@ internal sealed class RecorderForm : Form
         _toolbarPosition = settings.Current.ToolbarPosition;
         settings.Changed += ApplySettings;
         _effects = new InputEffects(region.Size);
+        _effects.Configure(settings.Current);
         _input = new InputEffectsMonitor(this, region, _effects, host);
 
         Text = Local("Screen recording", "屏幕录制", "螢幕錄製");
@@ -118,7 +119,7 @@ internal sealed class RecorderForm : Form
         AddFeature(RecordingFeatures.SystemAudio, "sound", Local("System audio", "系统声音", "系統聲音"));
         AddFeature(RecordingFeatures.Keyboard, "keyboard", Local("Keystrokes", "按键提示", "按鍵提示"));
         AddFeature(RecordingFeatures.Trail, "cursor", Local("Mouse trail", "鼠标拖尾", "滑鼠拖尾"));
-        AddFeature(RecordingFeatures.Clicks, "mouse-left", Local("Click rings", "点击提示", "點擊提示"));
+        AddFeature(RecordingFeatures.Clicks, "mouse-left", Local("Click effects", "点击提示", "點擊提示"));
 
         _format = host.CreateChoiceButton(Formats, 0, index =>
         {
@@ -597,6 +598,7 @@ internal sealed class RecorderForm : Form
 
     private void ApplySettings(RecorderOptions options)
     {
+        _effects.Configure(options);
         _saveFolder = options.Folder;
         UpdateFolderTip();
         if (_status is not null)
@@ -671,13 +673,13 @@ internal sealed class RecorderForm : Form
     {
         var preview = _session is null && Visible && !_toolbarCollapsed && !_inputPreviewSuspended
             && !_overlayFailed && !_closeRequested && !_hostToken.IsCancellationRequested;
-        var recording = _ready && !_paused && !_stopping;
+        var recording = _ready && !_paused && !_stopping && !_inputPreviewSuspended;
         _input.SetEnabled(preview || recording ? _features : RecordingFeatures.None, preview);
     }
 
     private void RestoreInputPreview()
     {
-        if (_session is not null || _disposing) return;
+        if (_disposing) return;
         try { UpdateInputEffects(); }
         catch (Win32Exception error)
         {

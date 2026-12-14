@@ -16,7 +16,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 #include "RecorderAudio.h"
-#include "RecorderWave.h"
+#include "MediaPump.h"
 #include <codecapi.h>
 
 #include <initguid.h>
@@ -310,9 +310,9 @@ struct VideoWriter {
     winrt::com_ptr<IMFSinkWriter> sink;
     DWORD stream{};
     DWORD audioStream{};
-    recorder_audio::Mixer mixer;
-    WaveWriter microphone, systemAudio;
-    std::vector<std::int16_t> trackSamples;
+    recorder_audio::MediaPump pump;
+    winrt::handle timer{CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE)};
     std::vector<UINT32> sourceColumns, sourceRows;
     bool writeAudio{};
     UINT32 sourceWidth{};
@@ -325,6 +325,7 @@ struct VideoWriter {
 
     ~VideoWriter()
     {
+        pump.Close();
         sink = nullptr;
         if (started) {
             MFShutdown();
@@ -373,11 +374,22 @@ struct VideoWriter {
         winrt::check_hresult(MFCreateAttributes(encoderOptions.put(), 1));
         constexpr UINT32 complexity[]{0, 25, 50, 75, 100};
         winrt::check_hresult(encoderOptions->SetUINT32(CODECAPI_AVEncCommonQualityVsSpeed, complexity[preset]));
-        winrt::check_hresult(sink->SetInputMediaType(stream, input.get(), encoderOptions.get()));
+        if (encoder == 0) {
+            // Bound the software H.264 encoder's per-worker reference surfaces.
+            winrt::check_hresult(encoderOptions->SetUINT32(CODECAPI_AVEncNumWorkerThreads, fps <= 30 ? 2 : (fps <= 60 ? 4 : 8)));
+            winrt::check_hresult(encoderOptions->SetUINT32(CODECAPI_AVLowLatencyMode, TRUE));
+        }
+        auto hr = sink->SetInputMediaType(stream, input.get(), encoderOptions.get());
+        if (FAILED(hr) && encoder == 0) {
+            // Older transforms may reject optional latency and concurrency attributes.
+            winrt::check_hresult(encoderOptions->DeleteItem(CODECAPI_AVLowLatencyMode));
+            winrt::check_hresult(encoderOptions->DeleteItem(CODECAPI_AVEncNumWorkerThreads));
+            hr = sink->SetInputMediaType(stream, input.get(), encoderOptions.get());
+        }
+        winrt::check_hresult(hr);
         if (writeAudio) AddAudio();
         winrt::check_hresult(sink->BeginWriting());
-        microphone.Open(microphonePath);
-        systemAudio.Open(systemAudioPath);
+        if (writeAudio) pump.Open(sink.get(), stream, audioStream, microphonePath, systemAudioPath);
     }
 
     void AddAudio()
@@ -385,10 +397,13 @@ struct VideoWriter {
         winrt::com_ptr<IMFMediaType> output;
         winrt::check_hresult(MFCreateMediaType(output.put()));
         SetAudioType(output.get(), MFAudioFormat_AAC);
-        winrt::check_hresult(output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16'000));
+        winrt::check_hresult(output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24'000));
         winrt::check_hresult(output->SetUINT32(MF_MT_AAC_PAYLOAD_TYPE, 0));
         winrt::check_hresult(output->SetUINT32(MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29));
-        winrt::check_hresult(sink->AddStream(output.get(), &audioStream));
+        if (FAILED(sink->AddStream(output.get(), &audioStream))) {
+            winrt::check_hresult(output->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16'000));
+            winrt::check_hresult(sink->AddStream(output.get(), &audioStream));
+        }
 
         winrt::com_ptr<IMFMediaType> input;
         winrt::check_hresult(MFCreateMediaType(input.put()));
@@ -407,46 +422,6 @@ struct VideoWriter {
         winrt::check_hresult(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
     }
 
-    void AppendAudio()
-    {
-        const LONGLONG first = frameIndex * recorder_audio::SampleRate / fps;
-        const LONGLONG end = (frameIndex + 1) * recorder_audio::SampleRate / fps;
-        const auto frames = static_cast<UINT32>(end - first);
-        const auto length = frames * recorder_audio::BlockAlign;
-        if (microphone || systemAudio) {
-            trackSamples.resize(frames * recorder_audio::Channels);
-            if (microphone) {
-                mixer.Write(frames, trackSamples.data(), recorder_audio::Mic, false);
-                microphone.Append(trackSamples.data(), length);
-            }
-            if (systemAudio) {
-                mixer.Write(frames, trackSamples.data(), recorder_audio::System, false);
-                systemAudio.Append(trackSamples.data(), length);
-            }
-        }
-        winrt::com_ptr<IMFMediaBuffer> buffer;
-        winrt::check_hresult(MFCreateMemoryBuffer(length, buffer.put()));
-        BYTE* output{};
-        winrt::check_hresult(buffer->Lock(&output, nullptr, nullptr));
-        try {
-            mixer.Write(frames, reinterpret_cast<std::int16_t*>(output));
-        }
-        catch (...) {
-            buffer->Unlock();
-            throw;
-        }
-        winrt::check_hresult(buffer->Unlock());
-        winrt::check_hresult(buffer->SetCurrentLength(length));
-
-        winrt::com_ptr<IMFSample> sample;
-        winrt::check_hresult(MFCreateSample(sample.put()));
-        winrt::check_hresult(sample->AddBuffer(buffer.get()));
-        const auto start = first * UnitsPerSecond / recorder_audio::SampleRate;
-        const auto finish = end * UnitsPerSecond / recorder_audio::SampleRate;
-        winrt::check_hresult(sample->SetSampleTime(start));
-        winrt::check_hresult(sample->SetSampleDuration(finish - start));
-        winrt::check_hresult(sink->WriteSample(audioStream, sample.get()));
-    }
     void SetVideoType(IMFMediaType* type, const GUID& subtype) const
     {
         winrt::check_hresult(type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
@@ -457,8 +432,36 @@ struct VideoWriter {
         winrt::check_hresult(MFSetAttributeRatio(type, MF_MT_PIXEL_ASPECT_RATIO, 1, 1));
     }
 
+    // Native resolution is the common case. Read two contiguous pixels per row
+    // and avoid four indirect source-coordinate lookups per chroma sample.
+    void ConvertNative(const std::uint8_t* source, std::uint8_t* out) const noexcept
+    {
+        auto* uv = out + width * height;
+        for (UINT32 y = 0; y < height; y += 2) {
+            const auto* top = source + y * width * 4;
+            const auto* bottom = top + width * 4;
+            auto* row = out + y * width;
+            for (UINT32 x = 0; x < width; x += 2, top += 8, bottom += 8) {
+                const auto luma = [](const std::uint8_t* p) {
+                    return static_cast<std::uint8_t>(16 + ((47*p[2] + 157*p[1] + 16*p[0] + 128) >> 8));
+                };
+                row[x] = luma(top);
+                row[x+1] = luma(top+4);
+                row[x+width] = luma(bottom);
+                row[x+width+1] = luma(bottom+4);
+                const int r = top[2] + top[6] + bottom[2] + bottom[6];
+                const int g = top[1] + top[5] + bottom[1] + bottom[5];
+                const int b = top[0] + top[4] + bottom[0] + bottom[4];
+                uv[x] = static_cast<std::uint8_t>(128 + ((-26*r - 87*g + 112*b + 512) >> 10));
+                uv[x+1] = static_cast<std::uint8_t>(128 + ((112*r - 102*g - 10*b + 512) >> 10));
+            }
+            uv += width;
+        }
+    }
+
     void ConvertToNv12(const std::uint8_t* source, std::uint8_t* out) const noexcept
     {
+        if (width == sourceWidth && height == sourceHeight) return ConvertNative(source, out);
         auto* chroma = out + width * height;
         for (UINT32 y = 0; y < height; y += 2) {
             for (UINT32 x = 0; x < width; x += 2) {
@@ -489,6 +492,7 @@ struct VideoWriter {
 
     void Append(const std::uint8_t* pixels)
     {
+        const auto pts = writeAudio ? pump.Timestamp() : frameIndex * UnitsPerSecond / fps;
         const DWORD length = width * height * 3 / 2;
         winrt::com_ptr<IMFMediaBuffer> buffer;
         winrt::check_hresult(MFCreateMemoryBuffer(length, buffer.put()));
@@ -501,12 +505,11 @@ struct VideoWriter {
         winrt::com_ptr<IMFSample> sample;
         winrt::check_hresult(MFCreateSample(sample.put()));
         winrt::check_hresult(sample->AddBuffer(buffer.get()));
-        const auto start = frameIndex * UnitsPerSecond / fps;
-        const auto end = (frameIndex + 1) * UnitsPerSecond / fps;
-        winrt::check_hresult(sample->SetSampleTime(start));
-        winrt::check_hresult(sample->SetSampleDuration(end - start));
-        winrt::check_hresult(sink->WriteSample(stream, sample.get()));
-        if (writeAudio) AppendAudio();
+        const auto duration = (frameIndex + 1) * UnitsPerSecond / fps - frameIndex * UnitsPerSecond / fps;
+        winrt::check_hresult(sample->SetSampleTime(pts));
+        winrt::check_hresult(sample->SetSampleDuration(duration));
+        if (writeAudio) pump.Submit(std::move(sample));
+        else winrt::check_hresult(sink->WriteSample(stream, sample.get()));
         ++frameIndex;
     }
 };
@@ -659,7 +662,7 @@ __declspec(dllexport) HRESULT sr_open_audio_preview(UINT32 source, const wchar_t
     if (FAILED(initialized)) return initialized;
     try {
         auto preview = std::make_unique<recorder_audio::Source>();
-        preview->Open(source == recorder_audio::Mic ? eCapture : eRender, id ? id : L"", false);
+        preview->Open(source == recorder_audio::Mic ? eCapture : eRender, id ? id : L"");
         *result = preview.release();
         return S_OK;
     } catch (...) {
@@ -836,11 +839,16 @@ __declspec(dllexport) HRESULT sr_open_video(const wchar_t* path, UINT32 width, U
     }
 }
 
+__declspec(dllexport) void sr_set_echo_cancellation(VideoWriter* writer, BOOL enabled) noexcept
+{
+    writer->pump.cancelEcho = enabled != FALSE;
+}
+
 __declspec(dllexport) HRESULT sr_set_audio_devices(VideoWriter* writer, const wchar_t* microphone,
     const wchar_t* systemSound) noexcept
 {
     try {
-        writer->mixer.SetDevices(microphone, systemSound);
+        writer->pump.SetDevices(microphone, systemSound);
         return S_OK;
     } catch (...) {
         return winrt::to_hresult();
@@ -850,13 +858,31 @@ __declspec(dllexport) HRESULT sr_set_audio_devices(VideoWriter* writer, const wc
 __declspec(dllexport) UINT32 sr_update_audio(VideoWriter* writer, UINT32 sources, BOOL paused,
     UINT32* microphonePeak, UINT32* systemPeak) noexcept
 {
-    if (paused) writer->mixer.ResetClock();
-    writer->mixer.SetSources(paused ? 0 : sources);
-    writer->mixer.Drain();
-    *microphonePeak = writer->mixer.Peak(0);
-    *systemPeak = writer->mixer.Peak(1);
-    return writer->mixer.Active();
+    try {
+        return writer->pump.Update(sources, paused != FALSE, *microphonePeak, *systemPeak);
+    } catch (...) {
+        writer->pump.Fail(winrt::to_hresult());
+        return 0;
+    }
 }
+// Per-session timer. Avoid a process-wide multimedia timer resolution change.
+__declspec(dllexport) void sr_wait_frame(VideoWriter* writer, HANDLE cancel, LONGLONG ticks) noexcept
+{
+    if (ticks <= 0) return;
+    LARGE_INTEGER due{};
+    due.QuadPart = -ticks;
+    if (writer->timer && SetWaitableTimer(writer->timer.get(), &due, 0, nullptr, nullptr, FALSE)) {
+        HANDLE events[]{cancel, writer->timer.get()};
+        if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_FAILED) return;
+    }
+    WaitForSingleObject(cancel, static_cast<DWORD>((ticks + 9999) / 10000));
+}
+
+__declspec(dllexport) LONGLONG sr_elapsed_ticks(VideoWriter* writer) noexcept
+{
+    return writer->pump.Duration();
+}
+
 __declspec(dllexport) HRESULT sr_write_frame(VideoWriter* writer, const std::uint8_t* pixels) noexcept
 {
     try {
@@ -870,9 +896,8 @@ __declspec(dllexport) HRESULT sr_write_frame(VideoWriter* writer, const std::uin
 __declspec(dllexport) HRESULT sr_finish_video(VideoWriter* writer) noexcept
 {
     try {
+        writer->pump.Finish();
         winrt::check_hresult(writer->sink->Finalize());
-        writer->microphone.Finish();
-        writer->systemAudio.Finish();
         return S_OK;
     } catch (...) {
         return winrt::to_hresult();

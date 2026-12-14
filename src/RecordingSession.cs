@@ -26,7 +26,10 @@ internal sealed class RecordingSession : IDisposable
     private byte[]? _latest;
     private int _writtenFrames;
 
-    public TimeSpan Duration => TimeSpan.FromSeconds(Volatile.Read(ref _writtenFrames) / (double)_fps);
+    private long _recordedTicks;
+    public TimeSpan Duration => _format == "MP4"
+        ? TimeSpan.FromTicks(Volatile.Read(ref _recordedTicks))
+        : TimeSpan.FromSeconds(Volatile.Read(ref _writtenFrames) / (double)_fps);
     public RecordingFeatures ActiveAudio => (RecordingFeatures)Volatile.Read(ref _audioActive);
 
     public uint MicrophonePeak => Volatile.Read(ref _microphonePeak);
@@ -210,6 +213,7 @@ internal sealed class RecordingSession : IDisposable
                 mp4, microphone, systemAudio, out var writer), $"Open {encoder} encoder");
             try
             {
+                if (mp4) RecorderNative.sr_set_echo_cancellation(writer, _options.EchoCancellation);
                 CaptureFrames(capture, writer, pixels => Check(RecorderNative.sr_write_frame(writer, pixels), "Encode screen frame"));
                 _hostToken.ThrowIfCancellationRequested();
                 if (Volatile.Read(ref _writtenFrames) > 0)
@@ -236,9 +240,9 @@ internal sealed class RecordingSession : IDisposable
     {
         using var wake = CancellationTokenSource.CreateLinkedTokenSource(_hostToken, _stop.Token);
         var wait = wake.Token.WaitHandle;
-        var pixels = new byte[checked(_region.Width * _region.Height * 4)];
-        var spare = new byte[pixels.Length];
-        var raw = new byte[pixels.Length];
+        var raw = new byte[checked(_region.Width * _region.Height * 4)];
+        var back = new byte[raw.Length];
+        byte[]? overlay = null;
         var haveRaw = false;
         var effectsWereVisible = false;
         var timer = Stopwatch.StartNew();
@@ -261,6 +265,8 @@ internal sealed class RecordingSession : IDisposable
             Volatile.Write(ref _microphonePeak, microphonePeak);
             Volatile.Write(ref _systemPeak, systemPeak);
             Volatile.Write(ref _audioActive, (int)active);
+            if (_format == "MP4")
+                Volatile.Write(ref _recordedTicks, RecorderNative.sr_elapsed_ticks(writer));
             if (paused)
             {
                 nextTick = timer.Elapsed;
@@ -271,33 +277,42 @@ internal sealed class RecordingSession : IDisposable
             var now = timer.Elapsed;
             if (now < nextTick)
             {
-                wait.WaitOne(TimeSpan.FromMilliseconds(Math.Min(15, (nextTick - now).TotalMilliseconds)));
+                RecorderNative.sr_wait_frame(writer, wait.SafeWaitHandle,
+                    Math.Min(15 * TimeSpan.TicksPerMillisecond, (nextTick - now).Ticks));
                 continue;
             }
 
-            var result = RecorderNative.sr_copy_frame(capture, raw);
+            var result = RecorderNative.sr_copy_frame(capture, back);
             Check(result, "Copy screen frame");
             if (_paused || wake.IsCancellationRequested) continue;
 
-            haveRaw |= result == 0;
+            if (result == 0)
+            {
+                (raw, back) = (back, raw);
+                haveRaw = true;
+            }
             var effectTime = _effects.Clock();
             var showEffects = _effects.HasVisuals(effectTime);
             if (haveRaw && (showEffects || result == 0 || effectsWereVisible))
             {
-                Buffer.BlockCopy(raw, 0, pixels, 0, pixels.Length);
+                // Capture never writes into the published preview. The third surface
+                // is only needed while painting effects over a clean source image.
+                var display = raw;
                 if (showEffects)
-                    WithFrame(pixels, _region.Size, frame =>
+                {
+                    overlay ??= new byte[raw.Length];
+                    var target = ReferenceEquals(_latest, overlay) ? back : overlay;
+                    Buffer.BlockCopy(raw, 0, target, 0, raw.Length);
+                    WithFrame(target, _region.Size, frame =>
                     {
                         using var graphics = Graphics.FromImage(frame);
                         _effects.Paint(graphics, effectTime);
                     });
-                effectsWereVisible = showEffects;
-                lock (_frameLock)
-                {
-                    var previous = _latest ?? spare;
-                    _latest = pixels;
-                    pixels = previous;
+                    if (ReferenceEquals(target, back)) (overlay, back) = (back, overlay);
+                    display = target;
                 }
+                effectsWereVisible = showEffects;
+                lock (_frameLock) _latest = display;
             }
             if (_latest is not null)
             {
