@@ -17,9 +17,48 @@ HRESULT sr_open_video(const wchar_t*,UINT,UINT,UINT,UINT,UINT,UINT,UINT,UINT,BOO
 HRESULT sr_write_frame(void*,const unsigned char*);
 HRESULT sr_finish_video(void*);
 void sr_close_video(void*);
+HRESULT sr_open_reader(const wchar_t*,void**);
+HRESULT sr_read_frame(void*,UINT,UINT,unsigned char*);
+void sr_close_reader(void*);
 UINT sr_update_audio(void*,UINT,BOOL,UINT*,UINT*);
 LONGLONG sr_elapsed_ticks(void*);
 HRESULT sr_set_audio_devices(void*,const wchar_t*,const wchar_t*);
+}
+
+// Animation export decodes a temporary H.264 stream. Check spatial content,
+// including the first sample, rather than just frame size and duration.
+void CheckAnimationFrames(const fs::path& file, UINT width, UINT height)
+{
+    void* writer{};
+    check_hresult(sr_open_video(file.c_str(),width,height,width,height,20,0,1,2,FALSE,nullptr,nullptr,&writer));
+    std::vector<unsigned char> pixels(width * height * 4);
+    for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) {
+            auto* pixel = pixels.data() + (y * width + x) * 4;
+            pixel[0] = pixel[1] = pixel[2] = ((x / 32 + y / 48) % 2) ? 225 : 25;
+        }
+    }
+    for (int i = 0; i < 3; ++i) check_hresult(sr_write_frame(writer, pixels.data()));
+    check_hresult(sr_finish_video(writer));
+    sr_close_video(writer);
+
+    void* reader{};
+    check_hresult(sr_open_reader(file.c_str(), &reader));
+    std::vector<unsigned char> decoded(pixels.size());
+    for (int i = 0; i < 3; ++i) {
+        auto hr = sr_read_frame(reader, width, height, decoded.data());
+        check_hresult(hr);
+        assert(hr == S_OK);
+        for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 16; x < width; x += 32) {
+                const auto offset = (y * width + x) * 4;
+                assert(std::abs(int(decoded[offset]) - pixels[offset]) < 50);
+            }
+        }
+    }
+    sr_close_reader(reader);
+    fs::remove(file);
+    printf("Animation frame layout %ux%u OK\n", width, height);
 }
 
 void Inspect(const fs::path& file, double expected)
@@ -81,6 +120,9 @@ int main(int argc, char**)
     const auto dir = fs::current_path() / (L"test-" + std::to_wstring(GetTickCount64()));
     assert(fs::create_directory(dir));
     const auto file = dir / L"session.mp4", mic = dir / L"mic.wav", sys = dir / L"sys.wav";
+    CheckAnimationFrames(file, 1499, 619);
+    CheckAnimationFrames(file, 1500, 620);
+    CheckAnimationFrames(file, 640, 368);
     void* writer = nullptr;
     check_hresult(sr_open_video(file.c_str(),320,240,320,240,20,0,1,2,TRUE,mic.c_str(),sys.c_str(),&writer));
     std::vector<unsigned char> pixels(320 * 240 * 4, 80);

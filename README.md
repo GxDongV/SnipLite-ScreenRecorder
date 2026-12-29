@@ -1,6 +1,6 @@
 # SnipLite 屏幕录制插件
 
-屏幕录制是 SnipLite 的 Windows x64 插件。[0.6.6](https://github.com/GxDongV/SnipLite-ScreenRecorder/releases/tag/v0.6.6) 需要 [SnipLite 0.4.0](https://github.com/GxDongV/SnipLite/releases/tag/v0.4.0) 或更高版本。可录制单个显示器内的选区，每边支持 32 至 4096 物理像素。
+屏幕录制是 SnipLite 的 Windows x64 插件。[0.6.8](https://github.com/GxDongV/SnipLite-ScreenRecorder/releases/tag/v0.6.8) 需要 [SnipLite 0.4.0](https://github.com/GxDongV/SnipLite/releases/tag/v0.4.0) 或更高版本。可录制单个显示器内的选区，每边支持 32 至 4096 物理像素。
 
 ## 安装与录制
 
@@ -10,6 +10,7 @@
 4. 点击齿轮或在「首选项 → 插件」打开录制设置。可设置保存目录、清晰度、帧率、编码器、采集接口、动图循环和工具栏位置。录制期间可只读查看设置。
 
 - 输出 MP4、GIF、APNG 或动态 WebP。开始后锁定本次输出格式。
+- 从 0.6.8 起，GIF 边录边编码，自动合并静止画面并按变化区域选择调色板。高负载下可能跳过部分中间帧，播放时间按实际录制时长计算。
 - MP4 支持麦克风、WASAPI 系统声音和独立 WAV 音轨。右键点击音频图标可选择设备。
 - 同时录制系统声音和麦克风时，默认消减麦克风重复拾取的扬声器声音。请将系统声音选为实际外放设备。回声消除也应用于独立麦克风 WAV，系统声音 WAV 保持原样。需要原始麦克风录音时，可在「视频」中关闭「消除麦克风回声（双路录音）」。
 - 在「鼠标拖尾」中点选平滑流线、渐小圆点、空心圆环、短划线、柔光或星芒，选择颜色和持续时间，移动鼠标即可试用。「点击动画」支持六种内置效果，可通过「点击颜色」统一换色，与拖尾颜色独立保存。导入的自定义 GIF 保留原色，动效尺寸可选 24～256 px，与系统指针大小无关。预览按录制原图像素显示，降低输出分辨率时动效随画面一起缩小。
@@ -33,6 +34,6 @@ Install **Screen Recorder** from **Preferences → Plugins → Discover plugins*
 
 ## 许可证 / License
 
-录屏插件源码采用 [MIT](LICENSE) 许可证。libwebp 和 SpeexDSP 保留各自的许可条款，相关声明随插件包提供。
+录屏插件源码采用 [MIT](LICENSE) 许可证。libwebp、SpeexDSP、KGySoft.Drawing.Core 和 KGySoft.CoreLibraries 保留各自的许可条款，相关声明随插件包提供。
 
-The recorder source is available under the [MIT License](LICENSE). The plugin package includes separate notices for libwebp and SpeexDSP.
+The recorder source is available under the [MIT License](LICENSE). The plugin package includes separate notices for libwebp, SpeexDSP, KGySoft.Drawing.Core and KGySoft.CoreLibraries.

@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../src/*.cs" />
+    <PackageReference Include="KGySoft.Drawing.Core" Version="10.0.2" />
     <Reference Include="SnipLite.Plugin.Abstractions" HintPath="../artifacts/sdk/bin/SnipLite.Plugin.Abstractions/release/SnipLite.Plugin.Abstractions.dll" />
   </ItemGroup>
 </Project>

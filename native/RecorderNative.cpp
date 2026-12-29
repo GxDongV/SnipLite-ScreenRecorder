@@ -597,8 +597,16 @@ struct VideoReader {
         winrt::check_hresult(output->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video));
         winrt::check_hresult(output->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32));
         winrt::check_hresult(source->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, output.get()));
-        output = nullptr;
+        RefreshLayout();
+    }
+
+    void RefreshLayout()
+    {
+        winrt::com_ptr<IMFMediaType> output;
         winrt::check_hresult(source->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), output.put()));
+        GUID subtype{};
+        winrt::check_hresult(output->GetGUID(MF_MT_SUBTYPE, &subtype));
+        if (subtype != MFVideoFormat_RGB32) winrt::throw_hresult(MF_E_INVALIDMEDIATYPE);
         winrt::check_hresult(MFGetAttributeSize(output.get(), MF_MT_FRAME_SIZE, &width, &height));
         UINT32 attribute{};
         if (SUCCEEDED(output->GetUINT32(MF_MT_DEFAULT_STRIDE, &attribute))) stride = static_cast<LONG>(attribute);
@@ -607,7 +615,6 @@ struct VideoReader {
 
     HRESULT Read(UINT32 cropWidth, UINT32 cropHeight, std::uint8_t* destination)
     {
-        if (cropWidth > width || cropHeight > height) return E_INVALIDARG;
         winrt::com_ptr<IMFSample> sample;
         for (;;) {
             DWORD flags{};
@@ -615,8 +622,12 @@ struct VideoReader {
                 nullptr, &flags, nullptr, sample.put()));
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return S_FALSE;
             if (flags & MF_SOURCE_READERF_ERROR) return E_FAIL;
+            // H.264 can negotiate a padded RGB layout on the first sample, even
+            // when the requested crop is unchanged. Use it for this sample too.
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) RefreshLayout();
             if (sample) break;
         }
+        if (cropWidth > width || cropHeight > height) return E_INVALIDARG;
         winrt::com_ptr<IMFMediaBuffer> buffer;
         winrt::check_hresult(sample->ConvertToContiguousBuffer(buffer.put()));
         if (auto surface = buffer.try_as<IMF2DBuffer>()) {
@@ -632,7 +643,7 @@ struct VideoReader {
         DWORD length{};
         winrt::check_hresult(buffer->Lock(&memory, nullptr, &length));
         HRESULT result = MF_E_BUFFERTOOSMALL;
-        if (length >= static_cast<UINT32>(std::abs(stride)) * height) {
+        if (length >= static_cast<size_t>(std::abs(stride)) * height) {
             const BYTE* top = stride < 0 ? memory + static_cast<size_t>(-stride) * (height - 1) : memory;
             result = Copy(top, stride, cropWidth, cropHeight, destination);
         }

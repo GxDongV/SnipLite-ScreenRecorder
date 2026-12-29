@@ -55,6 +55,7 @@ Copy-Item -LiteralPath $echo.License -Destination (Join-Path $output 'SpeexDSP-C
 Copy-Item -LiteralPath $webp.License -Destination (Join-Path $output 'libwebp-COPYING')
 Copy-Item -LiteralPath $webp.Patents -Destination (Join-Path $output 'libwebp-PATENTS')
 $paths = 'plugin.json', 'SnipLite.ScreenRecorder.dll', 'SnipLite.ScreenRecorder.deps.json', 'ScreenRecorder.Native.dll', 'assets/record.png', 'LICENSE', 'libwebp-COPYING', 'libwebp-PATENTS', 'SpeexDSP-COPYING'
+$paths += 'KGySoft.Drawing.Core.dll', 'KGySoft.CoreLibraries.dll', 'KGySoft.Drawing.Core-LICENSE', 'KGySoft.CoreLibraries-LICENSE'
 Add-Type -AssemblyName System.IO.Compression
 $stream = [IO.File]::Create($package)
 try {

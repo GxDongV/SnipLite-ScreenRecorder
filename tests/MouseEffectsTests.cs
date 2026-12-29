@@ -3,8 +3,13 @@ using SnipLite.ScreenRecorder;
 static class MouseEffectsTests
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        if (args.Contains("--gif"))
+        {
+            GifRecordingTests.Run(args);
+            return;
+        }
         var directory = Directory.CreateTempSubdirectory("RecorderEffects-").FullName;
         var path = Path.Combine(directory, "recorder-settings.json");
         try
